@@ -36,11 +36,16 @@
     <button id="satButton" aria-pressed="false">Satellite</button>
     <label id="dateBox" hidden>Date <input type="date" id="date" min="2018-01-05"></label>
     <button id="rainButton" aria-pressed="false">Rain</button>
+    <button id="riverButton" aria-pressed="false">Rivers</button>
   </div>
   <div class="legend" id="rainBox" hidden>
     <span id="rainTime"></span>
     <span>Colours: green or blue = light rain, yellow or orange = moderate, red = heavy. <a href="https://worldview.earthdata.nasa.gov/" style="color:#ffd872">Exact scale in NASA Worldview</a>.</span>
     <span>Satellite estimate, not an official warning.</span>
+  </div>
+  <div class="legend" id="riverBox" hidden>
+    <span id="riverStatus"></span>
+    <span>Dots: <b style="color:#7bd88f">&#9679;</b> normal <b style="color:#ffd872">&#9679;</b> alert <b style="color:#ffa24d">&#9679;</b> minor flood <b style="color:#ff6b6b">&#9679;</b> major flood <b style="color:#bbb">&#9679;</b> no recent reading. Irrigation Department gauges, not an official warning.</span>
   </div>
 </header>
 <div id="map"></div>
@@ -260,6 +265,85 @@ document.getElementById('rainButton').onclick = () => {
   map.invalidateSize();
 };
 setInterval(() => { if (rainOn) loadRain(); }, 15 * 60 * 1000);
+
+// Rivers: Irrigation Department gauge stations and their latest readings
+const RIVER = 'https://services3.arcgis.com/J7ZFXmR8rSmQ3FGf/arcgis/rest/services/';
+const riverLayer = L.layerGroup();
+let riverOn = false;
+const key = text => String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+async function arcgis(path) {
+  const response = await fetch(RIVER + path);
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const data = await response.json();
+  if (data.error) throw new Error('Service said: ' + (data.error.message || data.error.code));
+  return data.features || [];
+}
+
+function floodStatus(level, a) {
+  if (level == null) return ['No recent reading', '#bbbbbb'];
+  if (a.Major_Flood_Level != null && level >= a.Major_Flood_Level) return ['Major flood level', '#ff6b6b'];
+  if (a.Minor_Flood_Level != null && level >= a.Minor_Flood_Level) return ['Minor flood level', '#ffa24d'];
+  if (a.Alert_Level != null && level >= a.Alert_Level) return ['Alert level', '#ffd872'];
+  return ['Normal', '#7bd88f'];
+}
+
+async function loadRivers() {
+  const status = document.getElementById('riverStatus');
+  status.textContent = 'Loading river gauges...';
+  try {
+    const stations = await arcgis('hydrostations/FeatureServer/0/query?where=1%3D1&outFields=*&outSR=4326&returnGeometry=true&f=json');
+    const readings = await arcgis('gauges_2_view/FeatureServer/0/query?where=1%3D1&outFields=gauge,water_level,rain_fall,CreationDate&orderByFields=CreationDate%20DESC&resultRecordCount=2000&returnGeometry=false&f=json');
+    if (!riverOn) return;
+    const latest = {};
+    readings.forEach(r => { const k = key(r.attributes.gauge); if (!latest[k]) latest[k] = r.attributes; });
+    riverLayer.clearLayers();
+    let fresh = 0, newest = 0;
+    stations.forEach(f => {
+      const a = f.attributes, g = f.geometry;
+      if (!g || g.x == null || g.y == null) return;
+      const reading = latest[key(a.station)];
+      const ageHours = reading ? (Date.now() - reading.CreationDate) / 3600000 : null;
+      const current = reading && ageHours <= 12 && reading.water_level != null;
+      if (current) { fresh++; newest = Math.max(newest, reading.CreationDate); }
+      const [label, colour] = floodStatus(current ? reading.water_level : null, a);
+      const unit = a.Unit || 'm';
+      const box = document.createElement('div');
+      const title = box.appendChild(document.createElement('b'));
+      title.textContent = String(a.station).trim() + (a.basin ? ' (' + String(a.basin).trim() + ')' : '');
+      const lines = [label];
+      if (current) {
+        lines.push('Water level ' + reading.water_level + ' ' + unit + (reading.rain_fall != null ? ', rain ' + reading.rain_fall + ' mm' : ''));
+        lines.push('Read ' + new Date(reading.CreationDate).toLocaleString('en-GB', { timeZone: 'Asia/Colombo', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' Sri Lanka time');
+      } else if (reading) {
+        lines.push('Last reading is more than 12 hours old');
+      }
+      [['Alert', a.Alert_Level], ['Minor flood', a.Minor_Flood_Level], ['Major flood', a.Major_Flood_Level]]
+        .filter(x => x[1] != null).forEach(x => lines.push(x[0] + ' at ' + x[1] + ' ' + unit));
+      lines.forEach(line => { box.appendChild(document.createElement('br')); box.appendChild(document.createTextNode(line)); });
+      L.circleMarker([g.y, g.x], { radius: 8, color: '#222', weight: 1.5, fillColor: colour, fillOpacity: 1 })
+        .bindPopup(box).addTo(riverLayer);
+    });
+    status.textContent = fresh
+      ? fresh + ' of ' + stations.length + ' gauges have a reading from the last 12 hours. Newest: ' +
+        new Date(newest).toLocaleString('en-GB', { timeZone: 'Asia/Colombo', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.'
+      : 'No gauge has a reading from the last 12 hours.';
+  } catch (error) {
+    console.error(error);
+    riverLayer.clearLayers();
+    status.textContent = 'River gauge data is unavailable right now.';
+  }
+}
+
+document.getElementById('riverButton').onclick = () => {
+  riverOn = !riverOn;
+  document.getElementById('riverButton').setAttribute('aria-pressed', riverOn);
+  document.getElementById('riverBox').hidden = !riverOn;
+  if (riverOn) { riverLayer.addTo(map); loadRivers(); }
+  else riverLayer.remove();
+  map.invalidateSize();
+};
+setInterval(() => { if (riverOn) loadRivers(); }, 15 * 60 * 1000);
 
 // Show the whole island and stop users scrolling far away
 const island = layer.getBounds();
