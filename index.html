@@ -45,6 +45,7 @@
   </div>
   <div class="legend" id="riverBox" hidden>
     <span id="riverStatus"></span>
+    <span id="riverAlerts" style="flex-basis:100%"></span>
     <span>Dots: <b style="color:#7bd88f">&#9679;</b> normal <b style="color:#ffd872">&#9679;</b> alert <b style="color:#ffa24d">&#9679;</b> minor flood <b style="color:#ff6b6b">&#9679;</b> major flood <b style="color:#bbb">&#9679;</b> no recent reading. Irrigation Department gauges, not an official warning.</span>
   </div>
 </header>
@@ -299,6 +300,8 @@ async function loadRivers() {
     readings.forEach(r => { const k = key(r.attributes.gauge); if (!latest[k]) latest[k] = r.attributes; });
     riverLayer.clearLayers();
     let fresh = 0, newest = 0;
+    const rank = { 'Major flood level': 3, 'Minor flood level': 2, 'Alert level': 1 };
+    const raised = [];
     stations.forEach(f => {
       const a = f.attributes, g = f.geometry;
       if (!g || g.x == null || g.y == null) return;
@@ -321,8 +324,19 @@ async function loadRivers() {
       [['Alert', a.Alert_Level], ['Minor flood', a.Minor_Flood_Level], ['Major flood', a.Major_Flood_Level]]
         .filter(x => x[1] != null).forEach(x => lines.push(x[0] + ' at ' + x[1] + ' ' + unit));
       lines.forEach(line => { box.appendChild(document.createElement('br')); box.appendChild(document.createTextNode(line)); });
-      L.circleMarker([g.y, g.x], { radius: 8, color: '#222', weight: 1.5, fillColor: colour, fillOpacity: 1 })
+      const marker = L.circleMarker([g.y, g.x], { radius: 8, color: '#222', weight: 1.5, fillColor: colour, fillOpacity: 1 })
         .bindPopup(box).addTo(riverLayer);
+      if (rank[label]) raised.push({ rank: rank[label], name: String(a.station).trim(), label, colour, marker });
+    });
+    const alerts = document.getElementById('riverAlerts');
+    alerts.textContent = '';
+    alerts.append(raised.length ? 'Gauges at alert level or above: ' : 'No gauge with a recent reading is at alert level or above.');
+    raised.sort((x, y) => y.rank - x.rank || x.name.localeCompare(y.name)).forEach(item => {
+      const button = document.createElement('button');
+      button.textContent = item.name + ': ' + item.label.replace(' level', '');
+      button.style.cssText = 'margin:2px 4px 2px 0;padding:3px 8px;border:0;border-radius:6px;cursor:pointer;font:inherit;background:' + item.colour;
+      button.onclick = () => { map.setView(item.marker.getLatLng(), Math.max(map.getZoom(), 10)); item.marker.openPopup(); };
+      alerts.append(button);
     });
     status.textContent = fresh
       ? fresh + ' of ' + stations.length + ' gauges have a reading from the last 12 hours. Newest: ' +
