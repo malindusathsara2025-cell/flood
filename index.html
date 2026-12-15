@@ -11,6 +11,9 @@
   header { padding: 10px 16px; background: #0f3d5e; color: #fff; }
   header h1 { margin: 0; font-size: 18px; }
   header p { margin: 4px 0 0; font-size: 14px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; font-size: 14px; }
+  .controls button, .controls input { font: inherit; padding: 5px 10px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: #0f3d5e; }
+  .controls button[aria-pressed="true"] { background: #ffd872; border-color: #ffd872; }
   #map { flex: 1; background: #cfe6f3; }
   footer { padding: 6px 16px; font-size: 12px; color: #444; }
   .label { background: none; border: 0; box-shadow: none; font-weight: 600; font-size: 12px; }
@@ -20,6 +23,11 @@
 <header>
   <h1>Sri Lanka satellite map</h1>
   <p id="info">Tap a district to see its name.</p>
+  <div class="controls">
+    <button id="streetButton" aria-pressed="true">Street map</button>
+    <button id="satButton" aria-pressed="false">Satellite</button>
+    <label id="dateBox" hidden>Date <input type="date" id="date" min="2018-01-05"></label>
+  </div>
 </header>
 <div id="map"></div>
 <footer>District boundaries: geoBoundaries.org</footer>
@@ -31,7 +39,7 @@ const map = L.map('map', { zoomSnap: 0.25, maxZoom: 18, maxBoundsViscosity: 1 })
 // Street map with roads, towns and rivers from OpenStreetMap.
 // Its servers need the page to come from a web address, not an opened file.
 if (location.protocol.startsWith('http')) {
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  window.streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   }).addTo(map);
@@ -55,6 +63,52 @@ const layer = L.geoJSON(districts, {
     });
   }
 }).addTo(map);
+
+// Satellite pictures from NASA GIBS (one picture of the island per day)
+const dateInput = document.getElementById('date');
+const sriLankaDay = daysAgo => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' })
+  .format(new Date(Date.now() - daysAgo * 86400000));
+dateInput.max = sriLankaDay(0);
+dateInput.value = sriLankaDay(1); // today's picture may not be ready yet
+
+const satelliteUrl = () => 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/' +
+  'VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/' + dateInput.value +
+  '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg';
+const satellite = L.tileLayer(satelliteUrl(), {
+  maxNativeZoom: 9, maxZoom: 18,
+  attribution: 'Imagery: <a href="https://www.earthdata.nasa.gov/gibs">NASA GIBS</a>'
+});
+satellite.on('tileerror', () => {
+  document.getElementById('info').textContent = 'Some satellite images did not load. Try an earlier date.';
+});
+
+function show(useSatellite) {
+  document.getElementById('satButton').setAttribute('aria-pressed', useSatellite);
+  document.getElementById('streetButton').setAttribute('aria-pressed', !useSatellite);
+  document.getElementById('dateBox').hidden = !useSatellite;
+  if (useSatellite) {
+    if (window.streets) window.streets.remove();
+    satellite.addTo(map);
+  } else {
+    satellite.remove();
+    if (window.streets) window.streets.addTo(map);
+  }
+  normal.color = useSatellite ? '#ffffff' : '#2f6b3a';
+  picked.color = useSatellite ? '#ffd872' : '#0f3d5e';
+  layer.setStyle(normal);
+  if (selected) selected.setStyle(picked);
+  document.getElementById('info').textContent = useSatellite
+    ? 'Daily picture. White patches are clouds.' : 'Tap a district to see its name.';
+}
+document.getElementById('satButton').onclick = () => show(true);
+document.getElementById('streetButton').onclick = () => show(false);
+dateInput.onchange = () => {
+  if (!dateInput.value) return;
+  // Re-adding the layer avoids a Leaflet bug with in-between zoom levels
+  satellite.remove();
+  satellite.setUrl(satelliteUrl(), true);
+  satellite.addTo(map);
+};
 
 // Show the whole island and stop users scrolling far away
 const island = layer.getBounds();
