@@ -14,7 +14,16 @@
   .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; font-size: 14px; }
   .controls button, .controls input { font: inherit; padding: 5px 10px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: #0f3d5e; }
   .controls button[aria-pressed="true"] { background: #ffd872; border-color: #ffd872; }
-  #map { flex: 1; background: #cfe6f3; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; }
+  .legend img { background: #fff; border-radius: 4px; padding: 2px 6px; max-width: 100%; height: 44px; }
+  [hidden] { display: none !important; }
+  #weather { padding: 10px 16px; border-top: 1px solid #ccd; max-height: 40%; overflow-y: auto; font-size: 14px; }
+  #weather h2 { margin: 0 28px 4px 0; font-size: 16px; }
+  #weather p { margin: 4px 0; }
+  #weather table { border-collapse: collapse; width: 100%; max-width: 520px; }
+  #weather th, #weather td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid #e3e3e3; }
+  #closeWeather { float: right; font: inherit; border: 0; background: none; cursor: pointer; }
+  #map { flex: 1; min-height: 240px; background: #cfe6f3; }
   footer { padding: 6px 16px; font-size: 12px; color: #444; }
   .label { background: none; border: 0; box-shadow: none; font-weight: 600; font-size: 12px; }
 </style>
@@ -22,14 +31,30 @@
 <body>
 <header>
   <h1>Sri Lanka satellite map</h1>
-  <p id="info">Tap a district to see its name.</p>
+  <p id="info">Tap a district to see its weather.</p>
   <div class="controls">
     <button id="streetButton" aria-pressed="true">Street map</button>
     <button id="satButton" aria-pressed="false">Satellite</button>
     <label id="dateBox" hidden>Date <input type="date" id="date" min="2018-01-05"></label>
+    <button id="rainButton" aria-pressed="false">Rain</button>
+  </div>
+  <div class="legend" id="rainBox" hidden>
+    <span id="rainTime"></span>
+    <img onerror="this.replaceWith('Colour key did not load.')" alt="Rain rate colour scale in millimetres per hour" src="https://gibs.earthdata.nasa.gov/legends/IMERG_Precipitation_Rate_H.svg">
+    <span>Satellite estimate, not an official warning.</span>
   </div>
 </header>
 <div id="map"></div>
+<section id="weather" hidden>
+  <button id="closeWeather" aria-label="Close weather">&#10005;</button>
+  <h2 id="weatherTitle"></h2>
+  <p id="weatherNow"></p>
+  <table id="forecast" hidden>
+    <thead><tr><th>Day</th><th>Sky</th><th>Temp &deg;C</th><th>Rain mm</th><th>Chance</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p><a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>. Computer model estimates, not measurements or official warnings.</p>
+</section>
 <footer>District boundaries: geoBoundaries.org</footer>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <script>
@@ -51,6 +76,77 @@ const normal = { color: '#2f6b3a', weight: 1.5, fillOpacity: 0 };
 const picked = { color: '#0f3d5e', weight: 3, fillColor: '#ffd872', fillOpacity: 0.15 };
 let selected = null;
 
+// Main town of each district: [name, latitude, longitude]
+const towns = {
+  'Ampara': ['Ampara', 7.297, 81.682], 'Anuradhapura': ['Anuradhapura', 8.311, 80.404],
+  'Badulla': ['Badulla', 6.993, 81.055], 'Batticaloa': ['Batticaloa', 7.717, 81.700],
+  'Colombo': ['Colombo', 6.927, 79.861], 'Galle': ['Galle', 6.054, 80.221],
+  'Gampaha': ['Gampaha', 7.084, 80.010], 'Hambantota': ['Hambantota', 6.124, 81.119],
+  'Jaffna': ['Jaffna', 9.662, 80.026], 'Kalutara': ['Kalutara', 6.585, 79.961],
+  'Kandy': ['Kandy', 7.291, 80.634], 'Kegalle': ['Kegalle', 7.251, 80.346],
+  'Kilinochchi': ['Kilinochchi', 9.381, 80.377], 'Kurunegala': ['Kurunegala', 7.487, 80.365],
+  'Mannar': ['Mannar', 8.981, 79.904], 'Matale': ['Matale', 7.468, 80.623],
+  'Matara': ['Matara', 5.955, 80.555], 'Monaragala': ['Monaragala', 6.873, 81.351],
+  'Mullaitivu': ['Mullaitivu', 9.267, 80.814], 'Nuwara Eliya': ['Nuwara Eliya', 6.950, 80.789],
+  'Polonnaruwa': ['Polonnaruwa', 7.940, 81.019], 'Puttalam': ['Puttalam', 8.036, 79.828],
+  'Ratnapura': ['Ratnapura', 6.683, 80.399], 'Trincomalee': ['Trincomalee', 8.587, 81.215],
+  'Vavuniya': ['Vavuniya', 8.751, 80.497]
+};
+
+// Short words for the weather codes Open-Meteo returns
+const sky = code => code === 0 ? 'Clear' : code <= 2 ? 'Partly cloudy' : code === 3 ? 'Cloudy'
+  : code <= 48 ? 'Fog' : code <= 57 ? 'Drizzle' : code <= 67 ? 'Rain'
+  : code <= 77 ? 'Snow' : code <= 82 ? 'Showers' : code >= 95 ? 'Thunderstorm' : 'Unknown';
+
+let latestRequest = 0;
+async function showWeather(district) {
+  const town = towns[district];
+  if (!town) return;
+  const request = ++latestRequest;
+  const now = document.getElementById('weatherNow');
+  const table = document.getElementById('forecast');
+  const body = table.querySelector('tbody');
+  document.getElementById('weather').hidden = false;
+  document.getElementById('weatherTitle').textContent = town[0] + ' weather';
+  now.textContent = 'Loading...';
+  table.hidden = true;
+  body.textContent = '';
+  map.invalidateSize();
+  try {
+    const response = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + town[1] +
+      '&longitude=' + town[2] +
+      '&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max' +
+      '&timezone=Asia%2FColombo&forecast_days=5');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (request !== latestRequest) return; // another district was tapped meanwhile
+    const c = data.current, d = data.daily;
+    now.textContent = sky(c.weather_code) + ', ' + Math.round(c.temperature_2m) + '°C. Humidity ' +
+      c.relative_humidity_2m + '%, wind ' + Math.round(c.wind_speed_10m) + ' km/h, rain ' +
+      c.precipitation + ' mm. As of ' + c.time.slice(11) + ' Sri Lanka time.';
+    d.time.forEach((date, i) => {
+      const row = body.insertRow();
+      [
+        new Date(date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' }),
+        sky(d.weather_code[i]),
+        Math.round(d.temperature_2m_min[i]) + '-' + Math.round(d.temperature_2m_max[i]),
+        d.precipitation_sum[i] ?? '-',
+        d.precipitation_probability_max[i] == null ? '-' : d.precipitation_probability_max[i] + '%'
+      ].forEach(value => { row.insertCell().textContent = value; });
+    });
+    table.hidden = false;
+  } catch (error) {
+    console.error(error);
+    if (request === latestRequest) now.textContent = 'Weather is unavailable right now.';
+  }
+}
+document.getElementById('closeWeather').onclick = () => {
+  latestRequest++;
+  document.getElementById('weather').hidden = true;
+  map.invalidateSize();
+};
+
 const layer = L.geoJSON(districts, {
   style: normal,
   onEachFeature: (feature, shape) => {
@@ -60,6 +156,7 @@ const layer = L.geoJSON(districts, {
       if (selected) selected.setStyle(normal);
       selected = shape.setStyle(picked).bringToFront();
       document.getElementById('info').textContent = name + ' District';
+      showWeather(name);
     });
   }
 }).addTo(map);
@@ -98,7 +195,7 @@ function show(useSatellite) {
   layer.setStyle(normal);
   if (selected) selected.setStyle(picked);
   document.getElementById('info').textContent = useSatellite
-    ? 'Daily picture. White patches are clouds.' : 'Tap a district to see its name.';
+    ? 'Daily picture. White patches are clouds.' : 'Tap a district to see its weather.';
 }
 document.getElementById('satButton').onclick = () => show(true);
 document.getElementById('streetButton').onclick = () => show(false);
@@ -109,6 +206,61 @@ dateInput.onchange = () => {
   satellite.setUrl(satelliteUrl(), true);
   satellite.addTo(map);
 };
+
+// Rain: NASA's half-hourly satellite estimate (IMERG), a few hours behind
+const RAIN = 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
+const rainName = 'IMERG_Precipitation_Rate_30min';
+const rainGrid = 'GoogleMapsCompatible_Level6';
+map.createPane('rain').style.zIndex = 350; // above the base map, below the borders
+let rain = null;
+let rainOn = false;
+
+// Ask NASA for the newest time that has data, so we never show a guessed time
+async function latestRainTime() {
+  const day = daysAgo => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+  const url = RAIN + '1.0.0/' + rainName + '/default/' + rainGrid + '/all/' + day(3) + '--' + day(-1) + '.xml';
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const xml = new DOMParser().parseFromString(await response.text(), 'text/xml');
+  const domain = xml.getElementsByTagName('Domain')[0].textContent.trim();
+  const last = domain.split(',').pop().split('/'); // start/end/step
+  const time = new Date(last[1] || last[0]);
+  if (isNaN(time)) throw new Error('No time found');
+  return time;
+}
+
+async function loadRain() {
+  const label = document.getElementById('rainTime');
+  label.textContent = 'Loading latest rain data...';
+  try {
+    const time = await latestRainTime();
+    if (!rainOn) return;
+    if (rain) rain.remove();
+    rain = L.tileLayer(RAIN + rainName + '/default/' + time.toISOString().slice(0, 19) + 'Z/' + rainGrid + '/{z}/{y}/{x}.png', {
+      pane: 'rain', maxNativeZoom: 6, maxZoom: 18, opacity: 0.7,
+      attribution: 'Rain: NASA GPM IMERG'
+    });
+    rain.once('tileerror', () => { label.textContent += ' (some rain images did not load)'; });
+    label.textContent = 'Rain at ' + time.toLocaleString('en-GB', {
+      timeZone: 'Asia/Colombo', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+    }) + ' Sri Lanka time';
+    rain.addTo(map);
+  } catch (error) {
+    console.error(error);
+    if (rain) rain.remove();
+    label.textContent = 'Rain data is unavailable right now.';
+  }
+}
+
+document.getElementById('rainButton').onclick = () => {
+  rainOn = !rainOn;
+  document.getElementById('rainButton').setAttribute('aria-pressed', rainOn);
+  document.getElementById('rainBox').hidden = !rainOn;
+  if (rainOn) loadRain();
+  else if (rain) rain.remove();
+  map.invalidateSize();
+};
+setInterval(() => { if (rainOn) loadRain(); }, 15 * 60 * 1000);
 
 // Show the whole island and stop users scrolling far away
 const island = layer.getBounds();
